@@ -139,6 +139,7 @@ struct collector_set_ids;
     OVNACT(CHK_EVPN_ARP,      ovnact_chk_evpn_arp)    \
     OVNACT(NF_LEARN_ORIG_INPORT,  ovnact_nf_learn)    \
     OVNACT(NF_LOOKUP_ORIG_INPORT, ovnact_nf_lookup)   \
+    OVNACT(ICMP4_INNER_IP4_DST_REPLACE, ovnact_icmp4_inner_replace) \
 
 /* enum ovnact_type, with a member OVNACT_<ENUM> for each action. */
 enum OVS_PACKED_ENUM ovnact_type {
@@ -524,6 +525,13 @@ struct ovnact_nf_lookup {
     struct expr_field dst;     /* 1-bit destination field. */
 };
 
+/* OVNACT_ICMP4_INNER_IP4_DST_REPLACE. */
+struct ovnact_icmp4_inner_replace {
+    struct ovnact ovnact;
+    ovs_be32 old_ip;           /* Quoted destination to match. */
+    ovs_be32 new_ip;           /* Replacement destination. */
+};
+
 /* OVNACT_SAMPLE */
 struct ovnact_sample {
     struct ovnact ovnact;
@@ -845,7 +853,15 @@ OVNACTS
      * Arguments follow the action_header, in this format:
      *   - The 32-bit IPv4 address.
      */                                                                       \
-    ACTION_OPCODE(PUT_ICMP4_INNER_IP4_SRC)
+    ACTION_OPCODE(PUT_ICMP4_INNER_IP4_SRC)                                    \
+                                                                              \
+    /* "icmp4_inner_ip4_dst_replace(old_ip, new_ip)".
+     *
+     * Arguments follow the action_header, in this format:
+     *   - The 32-bit old IPv4 address.
+     *   - The 32-bit new IPv4 address.
+     */                                                                       \
+    ACTION_OPCODE(ICMP4_INNER_IP4_DST_REPLACE)
 
 
 enum action_opcode {

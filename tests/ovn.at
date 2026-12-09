@@ -1827,6 +1827,33 @@ icmp4.frag_mtu = 1500;
 icmp4.inner_ip4.src = 10.0.0.40;
     encodes as controller(userdata=00.00.00.1e.00.00.00.00.0a.00.00.28,pause)
 
+icmp4_inner_ip4_dst_replace(10.0.0.40, 172.16.0.40);
+    encodes as controller(userdata=00.00.00.1f.00.00.00.00.0a.00.00.28.ac.10.00.28,pause)
+    has prereqs icmp4
+
+icmp4_inner_ip4_dst_replace(10.0.0.40,172.16.0.40);
+    formats as icmp4_inner_ip4_dst_replace(10.0.0.40, 172.16.0.40);
+    encodes as controller(userdata=00.00.00.1f.00.00.00.00.0a.00.00.28.ac.10.00.28,pause)
+    has prereqs icmp4
+
+icmp4_inner_ip4_dst_replace;
+    Syntax error at `;' expecting `('.
+
+icmp4_inner_ip4_dst_replace(10.0.0.40);
+    Syntax error at `)' expecting `,'.
+
+icmp4_inner_ip4_dst_replace(10.0.0.40, fd00::1);
+    Syntax error at `fd00::1' expecting IPv4 address.
+
+icmp4_inner_ip4_dst_replace(10.0.0.0/8, 172.16.0.40);
+    Syntax error at `10.0.0.0/8' expecting IPv4 address.
+
+icmp4_inner_ip4_dst_replace("10.0.0.40", 172.16.0.40);
+    Syntax error at `"10.0.0.40"' expecting IPv4 address.
+
+icmp4_inner_ip4_dst_replace(10.0.0.40, 172.16.0.40, 1.1.1.1);
+    Syntax error at `,' expecting `)'.
+
 # icmp6
 icmp6 { eth.dst = ff:ff:ff:ff:ff:ff; output; }; output;
     encodes as controller(userdata=00.00.00.0a.00.00.00.00.00.19.00.10.80.00.06.06.ff.ff.ff.ff.ff.ff.00.00.ff.ff.00.10.00.00.23.20.00.0e.ff.f8.OFTABLE_SAVE_INPORT_HEX.00.00.00),resubmit(,OFTABLE_SAVE_INPORT)

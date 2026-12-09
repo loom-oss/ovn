@@ -2026,6 +2026,7 @@ is_paused_nested_action(enum action_opcode opcode)
     case ACTION_OPCODE_DHCP_RELAY_REQ_CHK:
     case ACTION_OPCODE_DHCP_RELAY_RESP_CHK:
     case ACTION_OPCODE_PUT_ICMP4_INNER_IP4_SRC:
+    case ACTION_OPCODE_ICMP4_INNER_IP4_DST_REPLACE:
     default:
         return false;
     }
@@ -4901,6 +4902,60 @@ ovnact_nf_lookup_free(struct ovnact_nf_lookup *nf_lookup OVS_UNUSED)
 {
 }
 
+static bool
+lexer_force_ipv4(struct lexer *lexer, ovs_be32 *ip)
+{
+    if (lexer->token.type == LEX_T_INTEGER
+        && lexer->token.format == LEX_F_IPV4) {
+        *ip = lexer->token.value.ipv4;
+        lexer_get(lexer);
+        return true;
+    }
+    lexer_syntax_error(lexer, "expecting IPv4 address");
+    return false;
+}
+
+static void
+parse_icmp4_inner_ip4_dst_replace(
+    struct action_context *ctx, struct ovnact_icmp4_inner_replace *replace)
+{
+    lexer_force_match(ctx->lexer, LEX_T_LPAREN);
+    if (!lexer_force_ipv4(ctx->lexer, &replace->old_ip)
+        || !lexer_force_match(ctx->lexer, LEX_T_COMMA)
+        || !lexer_force_ipv4(ctx->lexer, &replace->new_ip)) {
+        return;
+    }
+    lexer_force_match(ctx->lexer, LEX_T_RPAREN);
+    add_prerequisite(ctx, "icmp4");
+}
+
+static void
+format_ICMP4_INNER_IP4_DST_REPLACE(
+    const struct ovnact_icmp4_inner_replace *replace, struct ds *s)
+{
+    ds_put_format(s, "icmp4_inner_ip4_dst_replace("IP_FMT", "IP_FMT");",
+                  IP_ARGS(replace->old_ip), IP_ARGS(replace->new_ip));
+}
+
+static void
+encode_ICMP4_INNER_IP4_DST_REPLACE(
+    const struct ovnact_icmp4_inner_replace *replace,
+    const struct ovnact_encode_params *ep, struct ofpbuf *ofpacts)
+{
+    size_t oc_offset = encode_start_controller_op(
+        ACTION_OPCODE_ICMP4_INNER_IP4_DST_REPLACE, true, ep->ctrl_meter_id,
+        ofpacts);
+    ofpbuf_put(ofpacts, &replace->old_ip, sizeof replace->old_ip);
+    ofpbuf_put(ofpacts, &replace->new_ip, sizeof replace->new_ip);
+    encode_finish_controller_op(oc_offset, ofpacts);
+}
+
+static void
+ovnact_icmp4_inner_replace_free(
+    struct ovnact_icmp4_inner_replace *replace OVS_UNUSED)
+{
+}
+
 static void
 parse_check_in_port_sec(struct action_context *ctx,
                         const struct expr_field *dst,
@@ -6007,6 +6062,9 @@ parse_action(struct action_context *ctx)
     } else if (lexer_match_id(ctx->lexer, "nf_learn_orig_inport")) {
         parse_nf_learn_orig_inport(
             ctx, ovnact_put_NF_LEARN_ORIG_INPORT(ctx->ovnacts));
+    } else if (lexer_match_id(ctx->lexer, "icmp4_inner_ip4_dst_replace")) {
+        parse_icmp4_inner_ip4_dst_replace(
+            ctx, ovnact_put_ICMP4_INNER_IP4_DST_REPLACE(ctx->ovnacts));
     } else {
         lexer_syntax_error(ctx->lexer, "expecting action");
     }
