@@ -23609,6 +23609,104 @@ check ovn-nbctl --wait=hv sync
 OVN_CLEANUP([hv1])
 AT_CLEANUP
 
+AT_SETUP([stateless NAT - outbound icmp4 inner dst rewrite on gateway port])
+AT_KEYWORDS([stateless-nat icmp4-inner-ip4-dst])
+AT_SKIP_IF([test $HAVE_SCAPY = no])
+CHECK_SCAPY
+ovn_start
+
+vm1_mac=50:54:00:00:00:01
+vm1_ip=10.0.0.3
+rtr_int_mac=00:00:00:00:ff:01
+rtr_ext_mac=00:00:20:20:12:13
+ext1_mac=00:00:00:00:00:99
+ext1_ip=172.168.0.50
+nat_ext_ip=172.168.0.110
+
+check ovn-nbctl ls-add sw0
+check ovn-nbctl lsp-add sw0 sw0-vm1
+check ovn-nbctl lsp-set-addresses sw0-vm1 "$vm1_mac $vm1_ip"
+
+check ovn-nbctl lr-add lr0
+check ovn-nbctl lrp-add lr0 lr0-sw0 $rtr_int_mac 10.0.0.1/24
+check ovn-nbctl lsp-add-router-port sw0 sw0-lr0 lr0-sw0
+
+check ovn-nbctl ls-add public
+check ovn-nbctl lrp-add lr0 lr0-public $rtr_ext_mac 172.168.0.100/24
+check ovn-nbctl lsp-add-router-port public public-lr0 lr0-public
+check ovn-nbctl lsp-add public ext1
+check ovn-nbctl lsp-set-addresses ext1 "$ext1_mac $ext1_ip"
+
+check ovn-nbctl lrp-set-gateway-chassis lr0-public hv2 20
+
+check ovn-nbctl --wait=sb --stateless lr-nat-add lr0 dnat_and_snat \
+    $nat_ext_ip $vm1_ip
+
+net_add n1
+sim_add hv1
+as hv1
+ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.1
+ovs-vsctl -- add-port br-int hv1-vif1 -- \
+    set interface hv1-vif1 external-ids:iface-id=sw0-vm1 \
+    options:tx_pcap=hv1/vif1-tx.pcap \
+    options:rxq_pcap=hv1/vif1-rx.pcap
+
+sim_add hv2
+as hv2
+ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.2
+ovs-vsctl -- add-port br-int hv2-vif1 -- \
+    set interface hv2-vif1 external-ids:iface-id=ext1 \
+    options:tx_pcap=hv2/vif1-tx.pcap \
+    options:rxq_pcap=hv2/vif1-rx.pcap
+
+wait_for_ports_up
+check ovn-nbctl --wait=hv sync
+OVN_POPULATE_ARP
+
+blob="bytes.fromhex('0102030405060708')"
+
+send_error() {
+    local icmp=$1 inner_in=$2 inner_out=$3
+    local packet=$(fmt_pkt "Ether(dst='$rtr_int_mac', src='$vm1_mac')/ \
+                            IP(src='$vm1_ip', dst='$ext1_ip', ttl=64)/ \
+                            ICMP($icmp)/$inner_in")
+    local expected=$(fmt_pkt "Ether(dst='$ext1_mac', src='$rtr_ext_mac')/ \
+                              IP(src='$nat_ext_ip', dst='$ext1_ip', ttl=63)/ \
+                              ICMP($icmp)/$inner_out")
+    echo $expected >> hv2-vif1.expected
+    check as hv1 ovs-appctl netdev-dummy/receive hv1-vif1 $packet
+}
+
+as hv2 reset_pcap_file hv2-vif1 hv2/vif1
+: > hv2-vif1.expected
+
+send_error "type=3, code=3" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', proto=17)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', proto=17)/$blob"
+
+send_error "type=11, code=0" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', ttl=1, proto=17)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', ttl=1, proto=17)/$blob"
+
+# A forwarding VM quotes a destination other than its own address.
+inner="IP(src='$ext1_ip', dst='192.168.50.10', proto=17)/$blob"
+send_error "type=3, code=4, nexthopmtu=1400" "$inner" "$inner"
+
+send_error "type=8, code=0, id=1, seq=1" "bytes(28)" "bytes(28)"
+
+OVN_CHECK_PACKETS_REMOVE_BROADCAST([hv2/vif1-tx.pcap], [hv2-vif1.expected])
+
+# icmp4.type == {3, 11, 12} expands to one OpenFlow flow per type.
+AT_CHECK([as hv2 ovs-ofctl dump-flows br-int | grep "userdata=00.00.00.1f" | \
+    sed -n 's/.*n_packets=\([[0-9]]*\),.*/\1/p' | \
+    awk '{ s += $1 } END { print s }'], [0], [3
+])
+
+OVN_CLEANUP([hv1],[hv2])
+AT_CLEANUP
+
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([IP packet buffering])
 AT_KEYWORDS([ip-buffering])
