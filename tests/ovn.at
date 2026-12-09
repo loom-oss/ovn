@@ -23388,6 +23388,227 @@ OVN_CLEANUP([hv1
 ])
 AT_CLEANUP
 
+AT_SETUP([stateless NAT - icmp4_inner_ip4_dst_replace action])
+AT_KEYWORDS([stateless-nat icmp4-inner-ip4-dst])
+AT_SKIP_IF([test $HAVE_SCAPY = no])
+CHECK_SCAPY
+ovn_start
+
+vm1_mac=50:54:00:00:00:01
+vm1_ip=10.0.0.3
+rtr_int_mac=00:00:00:00:ff:01
+rtr_ext_mac=00:00:20:20:12:13
+ext1_mac=00:00:00:00:00:99
+ext1_ip=172.168.0.50
+nat_ext_ip=172.168.0.110
+
+check ovn-nbctl ls-add sw0
+check ovn-nbctl lsp-add sw0 sw0-vm1
+check ovn-nbctl lsp-set-addresses sw0-vm1 "$vm1_mac $vm1_ip"
+
+check ovn-nbctl lr-add lr0
+check ovn-nbctl lrp-add lr0 lr0-sw0 $rtr_int_mac 10.0.0.1/24
+check ovn-nbctl lsp-add-router-port sw0 sw0-lr0 lr0-sw0
+
+check ovn-nbctl ls-add public
+check ovn-nbctl lrp-add lr0 lr0-public $rtr_ext_mac 172.168.0.100/24
+check ovn-nbctl lsp-add-router-port public public-lr0 lr0-public
+check ovn-nbctl lsp-add public ext1
+check ovn-nbctl lsp-set-addresses ext1 "$ext1_mac $ext1_ip"
+
+check ovn-nbctl set logical_router lr0 options:chassis=hv1
+
+check ovn-nbctl --wait=sb --stateless lr-nat-add lr0 dnat_and_snat \
+    $nat_ext_ip $vm1_ip
+
+net_add n1
+sim_add hv1
+as hv1
+ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.1
+ovs-vsctl -- add-port br-int hv1-vif1 -- \
+    set interface hv1-vif1 external-ids:iface-id=sw0-vm1 \
+    options:tx_pcap=hv1/vif1-tx.pcap \
+    options:rxq_pcap=hv1/vif1-rx.pcap
+ovs-vsctl -- add-port br-int hv1-vif2 -- \
+    set interface hv1-vif2 external-ids:iface-id=ext1 \
+    options:tx_pcap=hv1/vif2-tx.pcap \
+    options:rxq_pcap=hv1/vif2-rx.pcap
+
+wait_for_ports_up
+check ovn-nbctl --wait=hv sync
+
+check as northd ovn-appctl -t ovn-northd pause
+uuid=$(ovn-sbctl --bare --columns _uuid find Logical_Flow \
+    "actions=\"ip4.src=$nat_ext_ip; next;\"")
+AT_CHECK([test -n "$uuid"])
+check ovn-sbctl set Logical_Flow $uuid \
+    "actions=\"ip4.src=$nat_ext_ip; icmp4_inner_ip4_dst_replace($vm1_ip, $nat_ext_ip); next;\""
+OVS_WAIT_UNTIL([as hv1 ovs-ofctl dump-flows br-int | grep -q "userdata=00.00.00.1f"])
+
+blob="bytes.fromhex('0102030405060708')"
+
+send_error() {
+    local icmp=$1 inner_in=$2 inner_out=$3 icmp_out=${4:-$1}
+    local packet=$(fmt_pkt "Ether(dst='$rtr_int_mac', src='$vm1_mac')/ \
+                            IP(src='$vm1_ip', dst='$ext1_ip', ttl=64)/ \
+                            ICMP($icmp)/$inner_in")
+    local expected=$(fmt_pkt "Ether(dst='$ext1_mac', src='$rtr_ext_mac')/ \
+                              IP(src='$nat_ext_ip', dst='$ext1_ip', ttl=63)/ \
+                              ICMP($icmp_out)/$inner_out")
+    echo $expected >> vif2.expected
+    check as hv1 ovs-appctl netdev-dummy/receive hv1-vif1 $packet
+}
+
+as hv1 reset_pcap_file hv1-vif2 hv1/vif2
+: > vif2.expected
+
+send_error "type=3, code=3" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', proto=17)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', proto=17)/$blob"
+
+send_error "type=11, code=0" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', ttl=1, proto=17)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', ttl=1, proto=17)/$blob"
+
+send_error "type=12, code=0" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', proto=17)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', proto=17)/$blob"
+
+# A forwarding VM quotes a destination other than its own address.
+inner="IP(src='$ext1_ip', dst='192.168.50.10', proto=17)/$blob"
+send_error "type=3, code=4, nexthopmtu=1400" "$inner" "$inner"
+OVN_CHECK_PACKETS([hv1/vif2-tx.pcap], [vif2.expected])
+AT_CHECK([grep -c "icmp4_inner_ip4_dst_replace" hv1/ovn-controller.log], [1], [0
+])
+
+inner="raw(IP(src='$ext1_ip', dst='$vm1_ip', proto=17))[[:19]]"
+send_error "type=3, code=3" "$inner" "$inner"
+OVS_WAIT_UNTIL([grep -q "icmp4_inner_ip4_dst_replace: ICMP payload too short to contain an inner IPv4 header" hv1/ovn-controller.log])
+
+# A 20-byte quote is the smallest one that gets rewritten.
+send_error "type=3, code=3" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', proto=17)" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', proto=17)"
+
+inner="IP(ihl=15, src='$ext1_ip', dst='$vm1_ip', proto=17)/$blob"
+send_error "type=3, code=3" "$inner" "$inner"
+OVS_WAIT_UNTIL([grep -q "icmp4_inner_ip4_dst_replace: inner IPv4 header length (60) invalid" hv1/ovn-controller.log])
+
+send_error "type=8, code=0, id=1, seq=1" "bytes(28)" "bytes(28)"
+OVS_WAIT_UNTIL([grep -q "icmp4_inner_ip4_dst_replace action on non-ICMPv4 error packet" hv1/ovn-controller.log])
+
+# Wrong checksum stays wrong: 0x1234 + (new 0x20e8 - old 0xc3fb) in one's
+# complement.  0x9ea8 is the injected packet's ICMP checksum.
+send_error "type=3, code=3" \
+    "IP(src='$ext1_ip', dst='$vm1_ip', proto=17, chksum=0x1234)/$blob" \
+    "IP(src='$ext1_ip', dst='$nat_ext_ip', proto=17, chksum=0x6f20)/$blob" \
+    "type=3, code=3, chksum=0x9ea8"
+
+OVN_CHECK_PACKETS([hv1/vif2-tx.pcap], [vif2.expected])
+
+trace=$(ovn-trace --minimal sw0 "inport == \"sw0-vm1\" && \
+    eth.src == $vm1_mac && eth.dst == $rtr_int_mac && \
+    ip4.src == $vm1_ip && ip4.dst == $ext1_ip && ip.ttl == 64 && \
+    icmp4.type == 3 && icmp4.code == 3")
+AT_CHECK([echo "$trace" | grep -c "icmp4.inner_ip4.dst: $vm1_ip -> $nat_ext_ip"], [0], [1
+])
+
+check as northd ovn-appctl -t ovn-northd resume
+check ovn-nbctl --wait=hv sync
+
+OVN_CLEANUP([hv1
+/icmp4_inner_ip4_dst_replace: ICMP payload too short/d
+/icmp4_inner_ip4_dst_replace: inner IPv4 header length/d
+/icmp4_inner_ip4_dst_replace action on non-ICMPv4 error packet/d
+])
+AT_CLEANUP
+
+AT_SETUP([stateless NAT - icmp4_inner_ip4_dst_replace later fragment])
+AT_KEYWORDS([stateless-nat icmp4-inner-ip4-dst])
+AT_SKIP_IF([test $HAVE_SCAPY = no])
+CHECK_SCAPY
+ovn_start
+
+vm1_mac=50:54:00:00:00:01
+vm1_ip=10.0.0.3
+rtr_int_mac=00:00:00:00:ff:01
+rtr_ext_mac=00:00:20:20:12:13
+ext1_mac=00:00:00:00:00:99
+ext1_ip=172.168.0.50
+nat_ext_ip=172.168.0.110
+
+check ovn-nbctl ls-add sw0
+check ovn-nbctl lsp-add sw0 sw0-vm1
+check ovn-nbctl lsp-set-addresses sw0-vm1 "$vm1_mac $vm1_ip"
+
+check ovn-nbctl lr-add lr0
+check ovn-nbctl lrp-add lr0 lr0-sw0 $rtr_int_mac 10.0.0.1/24
+check ovn-nbctl lsp-add-router-port sw0 sw0-lr0 lr0-sw0
+
+check ovn-nbctl ls-add public
+check ovn-nbctl lrp-add lr0 lr0-public $rtr_ext_mac 172.168.0.100/24
+check ovn-nbctl lsp-add-router-port public public-lr0 lr0-public
+check ovn-nbctl lsp-add public ext1
+check ovn-nbctl lsp-set-addresses ext1 "$ext1_mac $ext1_ip"
+
+check ovn-nbctl lrp-set-gateway-chassis lr0-public hv1
+
+check ovn-nbctl --wait=sb --stateless lr-nat-add lr0 dnat_and_snat \
+    $nat_ext_ip $vm1_ip
+
+net_add n1
+sim_add hv1
+as hv1
+ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.1
+ovs-vsctl -- add-port br-int hv1-vif1 -- \
+    set interface hv1-vif1 external-ids:iface-id=sw0-vm1 \
+    options:tx_pcap=hv1/vif1-tx.pcap \
+    options:rxq_pcap=hv1/vif1-rx.pcap
+ovs-vsctl -- add-port br-int hv1-vif2 -- \
+    set interface hv1-vif2 external-ids:iface-id=ext1 \
+    options:tx_pcap=hv1/vif2-tx.pcap \
+    options:rxq_pcap=hv1/vif2-rx.pcap
+
+wait_for_ports_up
+check ovn-nbctl --wait=hv sync
+
+check as northd ovn-appctl -t ovn-northd pause
+uuid=$(ovn-sbctl --bare --columns _uuid find Logical_Flow \
+    "actions=\"ip4.src=$nat_ext_ip; next;\"")
+AT_CHECK([test -n "$uuid"])
+check ovn-sbctl set Logical_Flow $uuid \
+    "actions=\"ip4.src=$nat_ext_ip; icmp4_inner_ip4_dst_replace($vm1_ip, $nat_ext_ip); next;\""
+OVS_WAIT_UNTIL([as hv1 ovs-ofctl dump-flows br-int | grep -q "userdata=00.00.00.1f"])
+
+# Later fragments match the icmp4 prerequisite; the payload is a complete
+# ICMP error quoting the VM's address and must still be left alone.
+payload="raw(ICMP(type=3, code=3)/ \
+             IP(src='$ext1_ip', dst='$vm1_ip', proto=17)/ \
+             bytes.fromhex('0102030405060708'))"
+packet=$(fmt_pkt "Ether(dst='$rtr_int_mac', src='$vm1_mac')/ \
+                  IP(src='$vm1_ip', dst='$ext1_ip', ttl=64, proto=1, frag=185)/ \
+                  $payload")
+expected=$(fmt_pkt "Ether(dst='$ext1_mac', src='$rtr_ext_mac')/ \
+                    IP(src='$nat_ext_ip', dst='$ext1_ip', ttl=63, proto=1, frag=185)/ \
+                    $payload")
+echo $expected > vif2.expected
+
+as hv1 reset_pcap_file hv1-vif2 hv1/vif2
+check as hv1 ovs-appctl netdev-dummy/receive hv1-vif1 $packet
+
+OVN_CHECK_PACKETS([hv1/vif2-tx.pcap], [vif2.expected])
+OVS_WAIT_UNTIL([as hv1 ovs-ofctl dump-flows br-int | grep "userdata=00.00.00.1f" | grep -qv "n_packets=0"])
+AT_CHECK([grep -c "icmp4_inner_ip4_dst_replace" hv1/ovn-controller.log], [1], [0
+])
+
+check as northd ovn-appctl -t ovn-northd resume
+check ovn-nbctl --wait=hv sync
+
+OVN_CLEANUP([hv1])
+AT_CLEANUP
+
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([IP packet buffering])
 AT_KEYWORDS([ip-buffering])

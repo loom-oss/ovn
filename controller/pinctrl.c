@@ -268,6 +268,10 @@ static void pinctrl_handle_put_icmp4_inner_ip4_src(
     struct rconn *swconn, const struct flow *in_flow,
     struct dp_packet *pkt_in, struct ofputil_packet_in *pin,
     struct ofpbuf *userdata, struct ofpbuf *continuation);
+static void pinctrl_handle_icmp4_inner_ip4_dst_replace(
+    struct rconn *swconn, const struct flow *in_flow,
+    struct dp_packet *pkt_in, struct ofputil_packet_in *pin,
+    struct ofpbuf *userdata, struct ofpbuf *continuation);
 static void
 pinctrl_handle_event(struct ofpbuf *userdata)
     OVS_REQUIRES(pinctrl_mutex);
@@ -3949,6 +3953,12 @@ process_packet_in(struct rconn *swconn, const struct ofp_header *msg)
         pinctrl_handle_put_icmp4_inner_ip4_src(swconn, &headers, &packet, &pin,
                                                &userdata, &continuation);
         break;
+
+    case ACTION_OPCODE_ICMP4_INNER_IP4_DST_REPLACE:
+        pinctrl_handle_icmp4_inner_ip4_dst_replace(swconn, &headers, &packet,
+                                                   &pin, &userdata,
+                                                   &continuation);
+        break;
     default:
         VLOG_WARN_RL(&rl, "unrecognized packet-in opcode %"PRIu32,
                      ntohl(ah->opcode));
@@ -6998,6 +7008,42 @@ pinctrl_handle_put_icmp4_inner_ip4_src(struct rconn *swconn,
         if (inner_ip) {
             pinctrl_icmp4_inner_ip4_rewrite(inner_ip, &inner_ip->ip_src,
                                             *ip4_src);
+            pin->packet = dp_packet_data(pkt_out);
+            pin->packet_len = dp_packet_size(pkt_out);
+        }
+    }
+
+    queue_msg(swconn, ofputil_encode_resume(pin, continuation, proto));
+    if (pkt_out) {
+        dp_packet_delete(pkt_out);
+    }
+}
+
+/* Called in the pinctrl_handler thread context. */
+static void
+pinctrl_handle_icmp4_inner_ip4_dst_replace(struct rconn *swconn,
+                                           const struct flow *in_flow,
+                                           struct dp_packet *pkt_in,
+                                           struct ofputil_packet_in *pin,
+                                           struct ofpbuf *userdata,
+                                           struct ofpbuf *continuation)
+{
+    enum ofp_version version = rconn_get_version(swconn);
+    enum ofputil_protocol proto = ofputil_protocol_from_ofp_version(version);
+    struct dp_packet *pkt_out = NULL;
+
+    ovs_be32 *match_ip = ofpbuf_try_pull(userdata, sizeof *match_ip);
+    ovs_be32 *new_ip = match_ip
+                       ? ofpbuf_try_pull(userdata, sizeof *new_ip) : NULL;
+    if (new_ip) {
+        pkt_out = dp_packet_clone(pkt_in);
+
+        struct ip_header *inner_ip = pinctrl_icmp4_error_inner_ip4(
+            in_flow, pkt_out, "icmp4_inner_ip4_dst_replace");
+        if (inner_ip
+            && get_16aligned_be32(&inner_ip->ip_dst) == *match_ip) {
+            pinctrl_icmp4_inner_ip4_rewrite(inner_ip, &inner_ip->ip_dst,
+                                            *new_ip);
             pin->packet = dp_packet_data(pkt_out);
             pin->packet_len = dp_packet_size(pkt_out);
         }
