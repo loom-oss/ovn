@@ -116,6 +116,17 @@ Post v26.09.0
      these will trigger a warning in ovn-northd and will be ignored.
      ovn-nbctl lr-policy-add will not allow policies with priority 0 to be
      added.
+   - Added a new "icmp4_inner_ip4_dst_replace" action that replaces the
+     destination IPv4 address embedded in an ICMPv4 error's inner packet
+     when it equals a given address.  With
+     "options:stateless_icmp_helper" (default true), ovn-northd now also
+     emits an egress flow for stateless "dnat_and_snat" rules that rewrites
+     the quoted destination of outbound ICMPv4 errors from the logical IP
+     to the external IP.  Upgrade note: this adds a punt of each such
+     outbound error to ovn-controller.  It is not rate limited unless the
+     router has an "icmp4-error" CoPP meter, and that meter is shared with
+     router-generated errors and with both helpers.  Set the option to
+     false on a NAT to opt out of both directions.
 
 OVN v26.09.0 - xxx xx xxxx
 --------------------------

@@ -28445,8 +28445,9 @@ test_ip vif11 f00000000011 000001010203 $sip $dip vif-north
 OVN_CHECK_PACKETS_REMOVE_BROADCAST([hv4/vif-north-tx.pcap], [vif-north.expected])
 
 # Confirm that NATing happened without connection tracker.
-# Two ip4.dst= flows are expected: the regular stateless DNAT flow plus the
-# default stateless_icmp_helper flow (which also carries icmp4.inner_ip4.src).
+# Two ip4.dst= and two ip4.src= flows are expected: the regular stateless
+# DNAT and SNAT flows plus the default stateless_icmp_helper flows, inbound
+# (icmp4.inner_ip4.src) and outbound (icmp4_inner_ip4_dst_replace).
 ovn-sbctl dump-flows router > sbflows
 AT_CAPTURE_FILE([sbflows])
 AT_CHECK([for regex in ct_snat ct_dnat ip4.dst= ip4.src=; do
@@ -28454,7 +28455,7 @@ AT_CHECK([for regex in ct_snat ct_dnat ip4.dst= ip4.src=; do
 done], [0], [0
 0
 2
-1
+2
 ])
 
 echo "----------- Post Traffic hv1 dump -----------"

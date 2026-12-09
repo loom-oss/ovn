@@ -3933,6 +3933,20 @@ based on the configuration in the OVN Northbound database.
   has ``stateless=true`` in the options, then the action would be
   ``ip4/6.src=(B)``.
 
+- For an IPv4 stateless ``dnat_and_snat`` rule that has
+  ``options:stateless_icmp_helper`` set to ``true`` (the default), an
+  additional flow at priority *P + 1* is added with the same match as the flow
+  above plus ``icmp4 && icmp4.type == {3, 11, 12}``, and the action
+  ``ip4.src=B; icmp4_inner_ip4_dst_replace(A, B); next;``, where *P* is the
+  priority of the flow above, *A* is the logical IP and *B* the external IP.
+  It rewrites the source of an outbound ICMPv4 error and, only if the quoted
+  destination is *A*, the destination quoted in the error payload to *B*, so
+  that the remote sender can correlate the error.  The flow keeps the NAT's
+  match, so a match that excludes ICMP makes it a no-op.  The error is
+  processed by ovn-controller and is not rate-limited unless the router has
+  an ``icmp4-error`` CoPP meter.  See ``options:stateless_icmp_helper`` in
+  the ``NAT`` table of the ``OVN_Northbound`` database (``ovn-nb`` (5)).
+
 - If the NAT rule has ``allowed_ext_ips`` configured, then there is an
   additional match ``ip4.dst == allowed_ext_ips``. Similarly, for IPV6, match
   would be ``ip6.dst == allowed_ext_ips``.
@@ -3972,6 +3986,22 @@ based on the configuration in the OVN Northbound database.
   additional action (for both the flows) ``eth.src = EA;``, where *EA* is the
   ethernet address associated with the IP address *A* in the NAT rule.  This
   allows upstream MAC learning to point to the correct chassis.
+
+  For an IPv4 stateless ``dnat_and_snat`` rule that has
+  ``options:stateless_icmp_helper`` set to ``true`` (the default), an
+  additional flow at priority *P + 1* is added with the same match as the flow
+  above plus ``icmp4 && icmp4.type == {3, 11, 12}``, and the action
+  ``ip4.src=B; icmp4_inner_ip4_dst_replace(A, B); next;``, where *P* is the
+  priority of the flow above, *A* is the logical IP and *B* the external IP.
+  It rewrites the source of an outbound ICMPv4 error and, only if the quoted
+  destination is *A*, the destination quoted in the error payload to *B*, so
+  that the remote sender can correlate the error.  If the NAT rule can be
+  handled in a distributed manner, ``eth.src = EA;`` is kept in front of the
+  action.  The flow keeps the NAT's match, so a match that excludes ICMP makes
+  it a no-op.  The error is processed by ovn-controller and is not
+  rate-limited unless the router has an ``icmp4-error`` CoPP meter.  See
+  ``options:stateless_icmp_helper`` in the ``NAT`` table of the
+  ``OVN_Northbound`` database (``ovn-nb`` (5)).
 
   If the NAT rule has ``allowed_ext_ips`` configured, then there is an
   additional match ``ip4.dst == allowed_ext_ips``. Similarly, for IPV6, match

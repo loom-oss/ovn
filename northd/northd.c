@@ -18350,6 +18350,7 @@ static void
 build_lrouter_out_snat_stateless_flow(struct lflow_table *lflows,
                                       const struct ovn_datapath *od,
                                       const struct ovn_nat *nat_entry,
+                                      const struct shash *meter_groups,
                                       struct ds *match, struct ds *actions,
                                       bool distributed_nat,
                                       struct eth_addr mac, int cidr_bits,
@@ -18372,12 +18373,33 @@ build_lrouter_out_snat_stateless_flow(struct lflow_table *lflows,
         ds_put_format(actions, "eth.src = "ETH_ADDR_FMT"; ",
                       ETH_ADDR_ARGS(mac));
     }
+    size_t actions_prefix_len = actions->length;
 
     ds_put_format(actions, "ip%c.src=%s; next;",
                   is_v6 ? '6' : '4', nat->external_ip);
 
     ovn_lflow_add(lflows, od, S_ROUTER_OUT_SNAT, priority, ds_cstr(match),
                   ds_cstr(actions), lflow_ref, WITH_HINT(&nat->header_));
+
+    /* Errors from the logical IP quote a datagram the peer sent to the
+     * external IP.  Keep nat->match so this flow only narrows the base one. */
+    if (nat_entry->type == DNAT_AND_SNAT && !is_v6 &&
+        smap_get_bool(&nat->options, "stateless_icmp_helper", true)) {
+        ds_put_cstr(match, " && icmp4 && icmp4.type == {3, 11, 12}");
+
+        ds_truncate(actions, actions_prefix_len);
+        ds_put_format(actions,
+                      "ip4.src=%s; icmp4_inner_ip4_dst_replace(%s, %s); "
+                      "next;",
+                      nat->external_ip, nat->logical_ip, nat->external_ip);
+
+        ovn_lflow_add(lflows, od, S_ROUTER_OUT_SNAT, priority + 1,
+                      ds_cstr(match), ds_cstr(actions), lflow_ref,
+                      WITH_CTRL_METER(copp_meter_get(COPP_ICMP4_ERR,
+                                                     od->nbr->copp,
+                                                     meter_groups)),
+                      WITH_HINT(&nat->header_));
+    }
 }
 
 static void
@@ -19040,7 +19062,8 @@ build_lrouter_nat_defrag_and_lb(
          * source ip address that needs to be SNATted to a external ip
          * address. */
         if (stateless) {
-            build_lrouter_out_snat_stateless_flow(lflows, od, nat_entry, match,
+            build_lrouter_out_snat_stateless_flow(lflows, od, nat_entry,
+                                                  meter_groups, match,
                                                   actions,
                                                   nat_entry->is_distributed,
                                                   nat_entry->mac, cidr_bits,
