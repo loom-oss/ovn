@@ -1130,6 +1130,7 @@ echo
 echo "IPv4: stateful"
 check ovn-nbctl --wait=sb lr-nat-add R1 dnat_and_snat  172.16.1.1 50.0.0.11
 check_flow_match_sets 2 2 2 0 0 0 0
+check_flow_matches "icmp4_inner_ip4_dst_replace" 0
 check ovn-nbctl lr-nat-del R1 dnat_and_snat  172.16.1.1
 
 echo
@@ -1143,10 +1144,11 @@ echo "IPv4: stateless"
 check ovn-nbctl --wait=sb --stateless lr-nat-add R1 dnat_and_snat  172.16.1.1 50.0.0.11
 dnl Two ip4.dst= flows: the regular stateless DNAT flow plus the default
 dnl stateless_icmp_helper flow that also rewrites the inner ICMPv4 src.
-check_flow_match_sets 2 0 0 2 1 0 0
-dnl stateless_icmp_helper defaults to true, so the inner-IP rewrite flow
-dnl is present.
+check_flow_match_sets 2 0 0 2 2 0 0
+dnl stateless_icmp_helper defaults to true, so the inner-IP rewrite flows
+dnl are present.
 check_flow_matches "icmp4.inner_ip4.src" 1
+check_flow_matches "icmp4_inner_ip4_dst_replace" 1
 check ovn-nbctl lr-nat-del R1 dnat_and_snat  172.16.1.1
 
 echo
@@ -1157,13 +1159,15 @@ dnl With the helper disabled, only the regular stateless DNAT flow remains
 dnl and the inner-IP rewrite flow is gone.
 check_flow_match_sets 2 0 0 1 1 0 0
 check_flow_matches "icmp4.inner_ip4.src" 0
+check_flow_matches "icmp4_inner_ip4_dst_replace" 0
 check ovn-nbctl lr-nat-del R1 dnat_and_snat  172.16.1.1
 
 echo
 echo "IPv4: stateless with match"
 check ovn-nbctl --wait=sb --match="udp" --stateless lr-nat-add R1 dnat_and_snat  172.16.1.1 50.0.0.11
-dnl As above, the stateless_icmp_helper flow adds a second ip4.dst= flow.
-check_flow_match_sets 2 0 0 2 1 0 0
+dnl As above, the stateless_icmp_helper flows add a second ip4.dst= and a
+dnl second ip4.src= flow.
+check_flow_match_sets 2 0 0 2 2 0 0
 check ovn-nbctl lr-nat-del R1 dnat_and_snat  172.16.1.1
 
 echo
@@ -1182,6 +1186,7 @@ echo
 echo "IPv6: stateless"
 check ovn-nbctl --wait=sb --stateless lr-nat-add R1 dnat_and_snat fd01::1 fd11::2
 check_flow_match_sets 2 0 0 0 0 1 1
+check_flow_matches "icmp4_inner_ip4_dst_replace" 0
 check ovn-nbctl lr-nat-del R1 dnat_and_snat fd01::1
 
 echo
@@ -1189,6 +1194,19 @@ echo "IPv6: stateless with match"
 check ovn-nbctl --wait=sb --match="udp" --stateless lr-nat-add R1 dnat_and_snat fd01::1 fd11::2
 check_flow_match_sets 2 0 0 0 0 1 1
 check ovn-nbctl lr-nat-del R1 dnat_and_snat fd01::1
+
+echo
+echo "IPv4: stateless, outbound helper without CoPP"
+check ovn-nbctl --wait=sb --stateless lr-nat-add R1 dnat_and_snat 172.16.1.1 50.0.0.11
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
+  table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
+  table=??(lr_out_snat        ), priority=161  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1")), action=(ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=162  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
+])
+AT_CHECK([ovn-sbctl --bare --columns controller_meter find Logical_Flow 'actions="ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;"'], [0], [
+])
+check ovn-nbctl --wait=sb lr-nat-del R1 dnat_and_snat 172.16.1.1
 
 echo
 echo "IPv4: stateless, stateless_icmp_helper rate-limited by CoPP"
@@ -1202,9 +1220,18 @@ check ovn-nbctl --wait=sb --stateless lr-nat-add R1 dnat_and_snat 172.16.1.1 50.
 ovn-sbctl dump-flows R1 > r1-flows
 AT_CAPTURE_FILE([r1-flows])
 check_flow_matches "icmp4.inner_ip4.src" 1
-dnl The stateless_icmp_helper flow carries the icmp4-error meter.
+check_flow_matches "icmp4_inner_ip4_dst_replace" 1
+dnl The stateless_icmp_helper flows carry the icmp4-error meter.
 AT_CHECK([ovn-sbctl list logical_flow | grep "icmp4.inner_ip4.src" -A 2 | \
           grep -q "controller_meter.*m-icmp4-err"], [0], [], [ignore])
+AT_CHECK([ovn-sbctl --bare --columns controller_meter find Logical_Flow 'actions="ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;"'], [0], [m-icmp4-err
+])
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
+  table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
+  table=??(lr_out_snat        ), priority=161  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1")), action=(ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=162  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
+])
 AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_in_dnat" | ovn_strip_lflows], [0], [dnl
   table=??(lr_in_dnat         ), priority=0    , match=(1), action=(next;)
   table=??(lr_in_dnat         ), priority=100  , match=(ip && ip4.dst == 172.16.1.1 && inport == "R1-S1" && is_chassis_resident("cr-R1-S1")), action=(ip4.dst=50.0.0.11; next;)
@@ -1215,11 +1242,55 @@ check ovn-nbctl --wait=sb set nat . match="udp"
 ovn-sbctl dump-flows R1 > r1-flows
 AT_CAPTURE_FILE([r1-flows])
 check_flow_matches "icmp4.inner_ip4.src" 1
+check_flow_matches "icmp4_inner_ip4_dst_replace" 1
 dnl The stateless_icmp_helper set to true and NAT entry has match set.
 AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_in_dnat" | ovn_strip_lflows], [0], [dnl
   table=??(lr_in_dnat         ), priority=0    , match=(1), action=(next;)
   table=??(lr_in_dnat         ), priority=300  , match=(ip && ip4.dst == 172.16.1.1 && inport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (udp)), action=(ip4.dst=50.0.0.11; next;)
   table=??(lr_in_dnat         ), priority=301  , match=(ip && ip4.dst == 172.16.1.1 && inport == "R1-S1" && is_chassis_resident("cr-R1-S1") && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.dst=50.0.0.11; icmp4.inner_ip4.src = 50.0.0.11; next;)
+])
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
+  table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
+  table=??(lr_out_snat        ), priority=300  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (udp)), action=(ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=301  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (udp) && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
+])
+
+dnl The helper flow sits one above the base flow, whatever the priority.
+check ovn-nbctl --wait=sb set nat . priority=5
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
+  table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
+  table=??(lr_out_snat        ), priority=305  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (udp)), action=(ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=306  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (udp) && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
+])
+
+echo
+echo "IPv4: stateless, two rules sharing the logical IP"
+check ovn-nbctl --wait=sb lr-nat-del R1 dnat_and_snat 172.16.1.1
+check ovn-nbctl --match="ip4.dst == 192.168.10.0/24" --stateless lr-nat-add R1 dnat_and_snat 172.16.1.1 50.0.0.11
+check ovn-nbctl --wait=sb --match="ip4.dst == 192.168.20.0/24" --stateless lr-nat-add R1 dnat_and_snat 172.16.1.2 50.0.0.11
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
+  table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
+  table=??(lr_out_snat        ), priority=300  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (ip4.dst == 192.168.10.0/24)), action=(ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=300  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (ip4.dst == 192.168.20.0/24)), action=(ip4.src=172.16.1.2; next;)
+  table=??(lr_out_snat        ), priority=301  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (ip4.dst == 192.168.10.0/24) && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
+  table=??(lr_out_snat        ), priority=301  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("cr-R1-S1") && (ip4.dst == 192.168.20.0/24) && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.2; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.2); next;)
+])
+check ovn-nbctl lr-nat-del R1 dnat_and_snat 172.16.1.1
+check ovn-nbctl --wait=sb lr-nat-del R1 dnat_and_snat 172.16.1.2
+
+echo
+echo "IPv4: stateless distributed NAT"
+dnl Without a localnet port on S1, northd gives S1 a chassisredirect port and
+dnl the NAT cannot be distributed.
+check ovn-nbctl lsp-add S1 ln-S1 -- lsp-set-type ln-S1 localnet -- lsp-set-addresses ln-S1 unknown -- lsp-set-options ln-S1 network_name=phys
+check ovn-nbctl lsp-add S1 S1-vm1
+check ovn-nbctl --wait=sb --stateless lr-nat-add R1 dnat_and_snat 172.16.1.1 50.0.0.11 S1-vm1 00:00:00:01:02:03
+AT_CHECK([ovn-sbctl dump-flows R1 | grep "lr_out_snat" | grep "ip4.src == 50.0.0.11" | ovn_strip_lflows], [0], [dnl
+  table=??(lr_out_snat        ), priority=161  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("S1-vm1")), action=(eth.src = 00:00:00:01:02:03; ip4.src=172.16.1.1; next;)
+  table=??(lr_out_snat        ), priority=162  , match=(ip && ip4.src == 50.0.0.11 && outport == "R1-S1" && is_chassis_resident("S1-vm1") && icmp4 && icmp4.type == {3, 11, 12}), action=(eth.src = 00:00:00:01:02:03; ip4.src=172.16.1.1; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.1); next;)
 ])
 
 OVN_CLEANUP_NORTHD
@@ -1477,12 +1548,14 @@ AT_CHECK([grep -e "lr_out_snat" drflows5 | ovn_strip_lflows], [0], [dnl
   table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
   table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
   table=??(lr_out_snat        ), priority=161  , match=(ip && ip4.src == 50.0.0.11 && outport == "DR-S1" && is_chassis_resident("cr-DR-S1") && ip4.dst == $allowed_range), action=(ip4.src=172.16.1.2; next;)
+  table=??(lr_out_snat        ), priority=162  , match=(ip && ip4.src == 50.0.0.11 && outport == "DR-S1" && is_chassis_resident("cr-DR-S1") && ip4.dst == $allowed_range && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.2; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.2); next;)
 ])
 
 AT_CHECK([grep -e "lr_out_snat" crflows5 | ovn_strip_lflows], [0], [dnl
   table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
   table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
   table=??(lr_out_snat        ), priority=33   , match=(ip && ip4.src == 50.0.0.11 && ip4.dst == $allowed_range), action=(ip4.src=172.16.1.2; next;)
+  table=??(lr_out_snat        ), priority=34   , match=(ip && ip4.src == 50.0.0.11 && ip4.dst == $allowed_range && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.2; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.2); next;)
 ])
 
 # Stateless FIP with DISALLOWED_IPs
@@ -1506,6 +1579,7 @@ AT_CHECK([grep -e "lr_out_snat" drflows6 | ovn_strip_lflows], [0], [dnl
   table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
   table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
   table=??(lr_out_snat        ), priority=161  , match=(ip && ip4.src == 50.0.0.11 && outport == "DR-S1" && is_chassis_resident("cr-DR-S1")), action=(ip4.src=172.16.1.2; next;)
+  table=??(lr_out_snat        ), priority=162  , match=(ip && ip4.src == 50.0.0.11 && outport == "DR-S1" && is_chassis_resident("cr-DR-S1") && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.2; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.2); next;)
   table=??(lr_out_snat        ), priority=163  , match=(ip && ip4.src == 50.0.0.11 && outport == "DR-S1" && is_chassis_resident("cr-DR-S1") && ip4.dst == $disallowed_range), action=(next;)
 ])
 
@@ -1513,6 +1587,7 @@ AT_CHECK([grep -e "lr_out_snat" crflows6 | ovn_strip_lflows], [0], [dnl
   table=??(lr_out_snat        ), priority=0    , match=(1), action=(next;)
   table=??(lr_out_snat        ), priority=120  , match=(nd_ns), action=(next;)
   table=??(lr_out_snat        ), priority=33   , match=(ip && ip4.src == 50.0.0.11), action=(ip4.src=172.16.1.2; next;)
+  table=??(lr_out_snat        ), priority=34   , match=(ip && ip4.src == 50.0.0.11 && icmp4 && icmp4.type == {3, 11, 12}), action=(ip4.src=172.16.1.2; icmp4_inner_ip4_dst_replace(50.0.0.11, 172.16.1.2); next;)
   table=??(lr_out_snat        ), priority=35   , match=(ip && ip4.src == 50.0.0.11 && ip4.dst == $disallowed_range), action=(next;)
 ])
 

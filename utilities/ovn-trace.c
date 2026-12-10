@@ -3217,6 +3217,15 @@ execute_ct_save_state(const struct ovnact_result *dl, struct flow *uflow,
 }
 
 static void
+execute_icmp4_inner_ip4_dst_replace(
+    const struct ovnact_icmp4_inner_replace *replace, struct ovs_list *super)
+{
+    ovntrace_node_append(super, OVNTRACE_NODE_MODIFY,
+                         "icmp4.inner_ip4.dst: "IP_FMT" -> "IP_FMT,
+                         IP_ARGS(replace->old_ip), IP_ARGS(replace->new_ip));
+}
+
+static void
 execute_nf_lookup_orig_inport(const struct ovnact_nf_lookup *nf_lookup,
                               struct flow *uflow, struct ovs_list *super)
 {
@@ -3652,6 +3661,10 @@ trace_actions(const struct ovnact *ovnacts, size_t ovnacts_len,
         case OVNACT_NF_LOOKUP_ORIG_INPORT:
             execute_nf_lookup_orig_inport(
                 ovnact_get_NF_LOOKUP_ORIG_INPORT(a), uflow, super);
+            break;
+        case OVNACT_ICMP4_INNER_IP4_DST_REPLACE:
+            execute_icmp4_inner_ip4_dst_replace(
+                ovnact_get_ICMP4_INNER_IP4_DST_REPLACE(a), super);
             break;
         }
     }

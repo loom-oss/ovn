@@ -5814,7 +5814,11 @@ or
     <column name="priority">
       The NAT rule's priority.  Rules with numerically higher priority
       take precedence over those with lower.  The priority is taken into
-      account only if the <code>match</code> is defined.
+      account only if the <code>match</code> is defined.  The
+      <code>stateless_icmp_helper</code> flows use the NAT flow's priority
+      plus 1 and the <code>exempted_ext_ips</code> flows use plus 2, so NAT
+      rules that share a logical or external IP and have overlapping
+      <code>match</code> should differ in priority by at least 3.
     </column>
 
     <column name="name">
@@ -5864,6 +5868,47 @@ or
         that conntrack can correlate the error. This makes PMTU discovery
         and traceroute work end-to-end. Set it to <code>false</code> to
         suppress this flow for an individual NAT entry.
+      </p>
+
+      <p>
+        The option also covers the opposite direction.
+        <code>ovn-northd</code> adds a flow in the router egress SNAT stage,
+        at the priority of the NAT's SNAT flow plus 1, that matches the same
+        ICMPv4 errors sent from the logical IP and, using the
+        <code>icmp4_inner_ip4_dst_replace</code> action, rewrites the
+        destination quoted in the payload from the logical IP to the external
+        IP, so that the remote sender can correlate the error.  The rewrite
+        happens only when the quoted destination is the logical IP.  The flow
+        keeps the NAT's <ref column="match"/>, so a match that excludes ICMP
+        makes it a no-op.
+      </p>
+
+      <p>
+        In OVN 26.09 the option applied only to the inbound direction.
+        Upgrading from it enables the egress flow by default: each outbound
+        ICMPv4 error from the logical IP is now sent to
+        <code>ovn-controller</code>.  Set the option to <code>false</code> to
+        opt out of both directions.
+      </p>
+
+      <p>
+        Every matching ICMPv4 error, in either direction, is processed by
+        <code>ovn-controller</code> on the chassis performing the NAT (the
+        gateway chassis for centralized NAT on a distributed gateway port).
+        This is not rate limited unless the router has an
+        <code>icmp4-error</code> CoPP meter.  That meter is shared with
+        router-generated ICMPv4 errors and with both helpers, so one workload
+        can use up the budget.  Operators exposing stateless NAT to untrusted
+        workloads should configure the meter or set this option to
+        <code>false</code>.
+      </p>
+
+      <p>
+        The helper flows use the NAT flow's priority plus 1 and the
+        <code>exempted_ext_ips</code> flows use plus 2, so NAT rules that
+        share a logical or external IP and have overlapping
+        <ref column="match"/> should differ in <ref column="priority"/> by at
+        least 3.
       </p>
     </column>
 

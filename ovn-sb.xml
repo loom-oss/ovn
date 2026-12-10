@@ -2594,6 +2594,25 @@
           <p><b>Prerequisite:</b> <code>ip6</code></p>
         </dd>
 
+        <dt><code>icmp4_inner_ip4_dst_replace(<var>A</var>, <var>B</var>);</code></dt>
+        <dd>
+          <p>
+            Replaces the destination IPv4 address quoted in the payload of an
+            ICMPv4 error message with <var>B</var>, only if it is equal to
+            <var>A</var>, and updates the quoted IPv4 header checksum
+            accordingly.  Other packets are not modified.  It is used by
+            stateless NAT to make the address quoted in ICMPv4 errors match the
+            address the sender used.  <var>A</var> and <var>B</var> must be
+            IPv4 addresses without a mask.
+          </p>
+
+          <p>
+            <b>Example:</b>
+            <code>icmp4_inner_ip4_dst_replace(10.0.0.40, 172.16.0.40);</code>
+          </p>
+          <p><b>Prerequisite:</b> <code>icmp4</code></p>
+        </dd>
+
         <dt><code>tcp_reset { <var>action</var>; </code>...<code> };
         </code></dt>
         <dd>

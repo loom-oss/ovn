@@ -1117,6 +1117,63 @@ M_NS_CHECK_EXEC([ovn-chassis-1], [sw0p1], [ping -c 20 -i 0.5 -s 1300 -M do 172.2
 
 AT_CLEANUP
 
+AT_SETUP([ovn multinode stateless NAT - icmp4 inner dst rewrite])
+
+check_fake_multinode_setup
+
+cleanup_multinode_resources
+
+m_as ovn-chassis-1 ip link del sw0p1-p
+
+for c in ovn-chassis-1 ovn-gw-1
+do
+    m_as $c ovs-vsctl set open . external-ids:ovn-encap-type=geneve
+done
+
+OVS_WAIT_UNTIL([m_as ovn-chassis-1 ip link show | grep -q genev_sys])
+OVS_WAIT_UNTIL([m_as ovn-gw-1 ip link show | grep -q genev_sys])
+
+check multinode_nbctl ls-add sw0
+check multinode_nbctl lsp-add sw0 sw0-port1
+check multinode_nbctl lsp-set-addresses sw0-port1 "50:54:00:00:00:03 10.0.0.3"
+
+m_as ovn-chassis-1 /data/create_fake_vm.sh sw0-port1 sw0p1 50:54:00:00:00:03 1342 10.0.0.3 24 10.0.0.1
+
+# A distributed gateway port, so the egress punt runs on ovn-gw-1 after a
+# geneve hop from the VM's chassis.
+check multinode_nbctl lr-add lr0
+check multinode_nbctl lrp-add lr0 lr0-sw0 00:00:00:00:ff:01 10.0.0.1/24
+check multinode_nbctl lsp-add-router-port sw0 sw0-lr0 lr0-sw0
+
+check multinode_nbctl ls-add public
+check multinode_nbctl lsp-add-localnet-port public ln-public public
+check multinode_nbctl lrp-add lr0 lr0-public 00:11:22:00:ff:01 172.20.0.100/24
+check multinode_nbctl lsp-add-router-port public public-lr0 lr0-public
+check multinode_nbctl lrp-set-gateway-chassis lr0-public ovn-gw-1 10
+check multinode_nbctl lr-route-add lr0 0.0.0.0/0 172.20.0.1
+
+# options:stateless_icmp_helper defaults to true, so the ICMPv4 error the VM
+# sends about a packet to 172.20.0.110 must quote 172.20.0.110, not 10.0.0.3.
+check multinode_nbctl --stateless lr-nat-add lr0 dnat_and_snat 172.20.0.110 10.0.0.3
+
+m_as ovn-gw-1 ovs-vsctl set open . external-ids:ovn-bridge-mappings=public:br-ex
+m_as ovn-chassis-1 ovs-vsctl set open . external-ids:ovn-bridge-mappings=public:br-ex
+
+m_wait_for_ports_up
+
+m_add_internal_port ovn-gw-1 ovn-ext0 br-ex ext0 172.20.0.1/24
+
+M_START_TCPDUMP([ovn-gw-1 ip netns exec ovn-ext0], [-c 1 -nneei ext0 icmp], [ext0])
+
+# Nothing listens on the port, so the VM answers with ICMP port unreachable.
+M_NS_CHECK_EXEC([ovn-gw-1], [ovn-ext0], [sh -c 'echo x | nc -u -w1 172.20.0.110 33434'], [ignore], [ignore], [ignore])
+
+OVS_WAIT_UNTIL([grep -q "172.20.0.110 > 172.20.0.1: ICMP 172.20.0.110 udp port 33434 unreachable" ext0.tcpdump])
+AT_CHECK([grep -c "ICMP 10.0.0.3" ext0.tcpdump], [1], [0
+])
+
+AT_CLEANUP
+
 PMTUD_SWITCH_TESTS(["geneve"])
 PMTUD_SWITCH_TESTS(["vxlan"])
 
